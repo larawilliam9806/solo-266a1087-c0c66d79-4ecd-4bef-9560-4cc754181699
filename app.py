@@ -17,6 +17,7 @@ from flask import Flask, jsonify, render_template, request
 
 from certs import CertificateInfo, ensure_certificates, make_self_signed
 from dialer import DialRound
+from resume import ResumeRehearsal
 from tls_endpoint import EndpointProfile, TLSEndpoint
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -39,9 +40,11 @@ def default_settings() -> dict:
 
 
 def _endpoint_ssl_context(cert: CertificateInfo) -> ssl.SSLContext:
+    # The session-resume drill is pinned to TLS 1.2 by the on-call team.
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert.cert_path, cert.key_path)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.maximum_version = ssl.TLSVersion.TLSv1_2
     return context
 
 
@@ -52,6 +55,7 @@ def _untrusted_ssl_context(cert: CertificateInfo) -> ssl.SSLContext:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(self_signed_cert, self_signed_key)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.maximum_version = ssl.TLSVersion.TLSv1_2
     return context
 
 
@@ -61,8 +65,10 @@ class RehearsalState:
     ipv6: TLSEndpoint
     ipv4: TLSEndpoint
     lock: threading.Lock
+    resume: ResumeRehearsal
     last_result: dict | None = None
     running: bool = False
+    resume_busy: bool = False
 
 
 def create_app(settings: dict | None = None) -> Flask:
@@ -94,7 +100,20 @@ def create_app(settings: dict | None = None) -> Flask:
     ipv6.start()
     ipv4.start()
 
-    state = RehearsalState(cert=cert, ipv6=ipv6, ipv4=ipv4, lock=threading.Lock())
+    endpoints = {"ipv6": ipv6, "ipv4": ipv4}
+    resume_rehearsal = ResumeRehearsal(
+        endpoints=endpoints,
+        ca_file=cert.ca_path,
+        on_dial=_dial_recorder(ipv6, ipv4),
+    )
+
+    state = RehearsalState(
+        cert=cert,
+        ipv6=ipv6,
+        ipv4=ipv4,
+        lock=threading.Lock(),
+        resume=resume_rehearsal,
+    )
     app.extensions["rehearsal"] = state
     app.config["CERT_INFO"] = cert_info
 
@@ -107,6 +126,7 @@ def create_app(settings: dict | None = None) -> Flask:
             ipv6=ipv6.snapshot(),
             ipv4=ipv4.snapshot(),
             result=state.last_result,
+            resume=resume_rehearsal.snapshot(),
         )
 
     @app.get("/state")
@@ -118,6 +138,7 @@ def create_app(settings: dict | None = None) -> Flask:
                 "running": state.running,
                 "result": state.last_result,
                 "cert": cert_info,
+                "resume": resume_rehearsal.snapshot(),
             }
         )
 
@@ -145,7 +166,89 @@ def create_app(settings: dict | None = None) -> Flask:
             ipv6.reset_counters()
             ipv4.reset_counters()
             state.last_result = None
-        return jsonify({"ok": True, "ipv6": ipv6.snapshot(), "ipv4": ipv4.snapshot()})
+            resume_state = state.resume.reset()
+        return jsonify(
+            {
+                "ok": True,
+                "ipv6": ipv6.snapshot(),
+                "ipv4": ipv4.snapshot(),
+                "resume": resume_state,
+            }
+        )
+
+    @app.post("/resume/establish")
+    def resume_establish():
+        payload = request.get_json(silent=True) or {}
+        family = str(payload.get("family", ""))
+        if family not in ("ipv4", "ipv6"):
+            return jsonify({"ok": False, "error": "family 必须是 ipv4 或 ipv6"}), 400
+        with state.lock:
+            if state.resume_busy:
+                return jsonify({"ok": False, "error": "会话恢复演练正在进行"}), 409
+            state.resume_busy = True
+        try:
+            data = state.resume.establish(family)
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        finally:
+            with state.lock:
+                state.resume_busy = False
+        return jsonify(
+            {
+                "ok": True,
+                "resume": data,
+                "ipv6": ipv6.snapshot(),
+                "ipv4": ipv4.snapshot(),
+            }
+        )
+
+    @app.post("/resume/resume")
+    def resume_connect():
+        payload = request.get_json(silent=True) or {}
+        family = str(payload.get("family", ""))
+        if family not in ("ipv4", "ipv6"):
+            return jsonify({"ok": False, "error": "family 必须是 ipv4 或 ipv6"}), 400
+        with state.lock:
+            if state.resume_busy:
+                return jsonify({"ok": False, "error": "会话恢复演练正在进行"}), 409
+            state.resume_busy = True
+        try:
+            data = state.resume.resume(family)
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        finally:
+            with state.lock:
+                state.resume_busy = False
+        return jsonify(
+            {
+                "ok": True,
+                "resume": data,
+                "ipv6": ipv6.snapshot(),
+                "ipv4": ipv4.snapshot(),
+            }
+        )
+
+    @app.post("/resume/cert")
+    def resume_switch_cert():
+        payload = request.get_json(silent=True) or {}
+        family = str(payload.get("family", ""))
+        if family not in ("ipv4", "ipv6"):
+            return jsonify({"ok": False, "error": "family 必须是 ipv4 或 ipv6"}), 400
+        bad_certificate = bool(payload.get("bad_certificate"))
+        data = state.resume.switch_certificate(family, bad_certificate)
+        return jsonify(
+            {
+                "ok": True,
+                "resume": data,
+                "ipv6": ipv6.snapshot(),
+                "ipv4": ipv4.snapshot(),
+            }
+        )
+
+    @app.post("/resume/reset")
+    def resume_reset():
+        data = state.resume.reset()
+        return jsonify({"ok": True, "resume": data})
 
     @app.post("/run")
     def run_round():

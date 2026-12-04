@@ -177,6 +177,228 @@ function renderAll(state) {
   renderRequests(state);
 }
 
+// -- TLS 1.2 session-resume drill -----------------------------------------
+const resumeOutcomeText = {
+  resumed: "实际恢复",
+  full_handshake: "完整握手成功",
+  cert_failed: "证书校验失败",
+  handshake_failed: "握手失败",
+  dial_failed: "连接失败",
+};
+const resumeOutcomeClass = {
+  resumed: "ok",
+  full_handshake: "warn",
+  cert_failed: "bad",
+  handshake_failed: "bad",
+  dial_failed: "bad",
+};
+
+function reusedText(value) {
+  if (value === true) return "是";
+  if (value === false) return "否（完整握手）";
+  return "—";
+}
+
+function renderResume(data) {
+  if (!data) return;
+  renderResumeTicket(data.ticket);
+  renderResumeAttempts(data.attempts || []);
+  renderResumeTimeline(data.timeline || []);
+  renderCertModes(data.cert_modes || {});
+}
+
+function renderResumeTicket(ticket) {
+  const box = $("#resume-ticket");
+  box.innerHTML = "";
+  if (!ticket) {
+    box.innerHTML = "<dt>票据</dt><dd>尚未保存</dd>";
+    return;
+  }
+  const rows = [
+    ["票据来源", familyLabels[ticket.source_family] || ticket.source_family],
+    ["建立目标", `[${ticket.target[0]}]:${ticket.target[1]}`],
+    ["TLS 版本", ticket.tls_version],
+    ["会话票据", ticket.has_ticket ? "已保存（New Session Ticket）" : "无票据"],
+    ["票据提示有效期", `${ticket.ticket_lifetime_hint} 秒`],
+  ];
+  for (const [term, value] of rows) {
+    const dt = document.createElement("dt");
+    dt.textContent = term;
+    const dd = document.createElement("dd");
+    dd.textContent = value;
+    box.append(dt, dd);
+  }
+}
+
+function renderResumeAttempts(attempts) {
+  const body = $("#resume-attempts");
+  body.innerHTML = "";
+  const latest = attempts.length ? attempts[attempts.length - 1] : null;
+  const verdict = $("#resume-verdict");
+  if (!latest) {
+    verdict.className = "verdict hidden";
+    verdict.textContent = "";
+  } else {
+    verdict.className = `verdict ${resumeOutcomeClass[latest.outcome] || ""}`;
+    const kind = latest.kind === "establish" ? "建立票据" : "票据试连";
+    verdict.textContent =
+      `${familyLabels[latest.family]} 路${kind}：${resumeOutcomeText[latest.outcome] || latest.outcome}` +
+      (latest.detail ? `（${latest.detail}）` : "");
+  }
+  for (const attempt of attempts) {
+    const tr = document.createElement("tr");
+    tr.className = `resume-row ${resumeOutcomeClass[attempt.outcome] || ""}`;
+    const cells = [
+      String(attempt.seq),
+      attempt.kind === "establish" ? "建立票据" : "票据试连",
+      familyLabels[attempt.family] || attempt.family,
+      `[${attempt.target[0]}]:${attempt.target[1]}`,
+      attempt.used_ticket ? "是" : "否",
+      resumeOutcomeText[attempt.outcome] || attempt.outcome,
+      reusedText(attempt.session_reused),
+      reusedText(attempt.server_session_reused),
+      attempt.tls_version || "—",
+      attempt.handshake_ms === null ? "—" : `${attempt.handshake_ms} ms`,
+      attempt.cert_verify_message
+        ? `${attempt.detail}（${attempt.cert_verify_message}）`
+        : attempt.detail,
+    ];
+    for (const text of cells) {
+      const td = document.createElement("td");
+      td.textContent = text;
+      tr.append(td);
+    }
+    body.append(tr);
+  }
+}
+
+function renderResumeTimeline(timeline) {
+  const list = $("#resume-timeline");
+  list.innerHTML = "";
+  for (const entry of timeline) {
+    const li = document.createElement("li");
+    li.textContent = `${entry.at_ms.toFixed(1).padStart(7, " ")} ms  ${entry.message}`;
+    list.append(li);
+  }
+}
+
+function renderCertModes(modes) {
+  for (const row of $$(".cert-switch-table tbody tr")) {
+    const family = row.dataset.family;
+    const bad = Boolean(modes[family]);
+    const modeCell = $(".cert-mode", row);
+    const button = $(".resume-cert", row);
+    modeCell.textContent = bad ? "不受信任证书" : "受信任证书";
+    modeCell.className = bad ? "cert-mode bad" : "cert-mode ok";
+    button.textContent = bad ? "切回受信任证书" : "切到不受信任";
+    button.dataset.bad = bad ? "1" : "0";
+    // The server profile is authoritative after a switch; keep the dial-round
+    // form in sync even if the operator had touched it earlier.
+    const checkbox = $(`input[name="${family}_bad_certificate"]`);
+    if (checkbox) checkbox.checked = bad;
+  }
+}
+
+const resumeStatus = $("#resume-status");
+const resumeButtons = [
+  ...$$(".resume-establish"),
+  ...$$(".resume-resume"),
+  ...$$(".resume-cert"),
+  $("#resume-reset"),
+];
+
+function setResumeBusy(busy, message) {
+  for (const button of resumeButtons) {
+    if (button) button.disabled = busy;
+  }
+  // Only overwrite the status line when a message was given; a bare
+  // setResumeBusy(false) in a finally-block must not erase the result/error
+  // text that the handler just wrote.
+  if (message !== undefined) resumeStatus.textContent = message;
+}
+
+async function resumePost(url, body) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
+  const data = await response.json();
+  if (!response.ok || data.ok === false) {
+    throw new Error(data.error || `HTTP ${response.status}`);
+  }
+  return data;
+}
+
+for (const button of $$(".resume-establish")) {
+  button.addEventListener("click", async () => {
+    setResumeBusy(true, "正在建立票据（完整握手）…");
+    try {
+      const data = await resumePost("/resume/establish", { family: button.dataset.family });
+      renderResume(data.resume);
+      renderAll(data);
+      resumeStatus.textContent = "票据已保存，可在任一路试连";
+    } catch (error) {
+      resumeStatus.textContent = `建立票据失败：${error.message}`;
+    } finally {
+      setResumeBusy(false);
+    }
+  });
+}
+
+for (const button of $$(".resume-resume")) {
+  button.addEventListener("click", async () => {
+    setResumeBusy(true, "正在用票据新建连接…");
+    try {
+      const data = await resumePost("/resume/resume", { family: button.dataset.family });
+      renderResume(data.resume);
+      renderAll(data);
+      const latest = data.resume.attempts[data.resume.attempts.length - 1];
+      resumeStatus.textContent = latest
+        ? `结果：${resumeOutcomeText[latest.outcome] || latest.outcome}`
+        : "";
+    } catch (error) {
+      resumeStatus.textContent = `票据试连失败：${error.message}`;
+    } finally {
+      setResumeBusy(false);
+    }
+  });
+}
+
+for (const button of $$(".resume-cert")) {
+  button.addEventListener("click", async () => {
+    const row = button.closest("tr");
+    const makeBad = button.dataset.bad !== "1";
+    setResumeBusy(true, `正在把 ${familyLabels[row.dataset.family]} 路切到${makeBad ? "不受信任" : "受信任"}证书…`);
+    try {
+      const data = await resumePost("/resume/cert", {
+        family: row.dataset.family,
+        bad_certificate: makeBad,
+      });
+      renderResume(data.resume);
+      renderAll(data);
+      resumeStatus.textContent = "证书已切换，请用切换前的票据试连验证";
+    } catch (error) {
+      resumeStatus.textContent = `切证失败：${error.message}`;
+    } finally {
+      setResumeBusy(false);
+    }
+  });
+}
+
+$("#resume-reset").addEventListener("click", async () => {
+  setResumeBusy(true, "正在清空演练记录…");
+  try {
+    const data = await resumePost("/resume/reset", {});
+    renderResume(data.resume);
+    resumeStatus.textContent = "票据与演练记录已清空";
+  } catch (error) {
+    resumeStatus.textContent = `清空失败：${error.message}`;
+  } finally {
+    setResumeBusy(false);
+  }
+});
+
 async function postJson(url, body) {
   const response = await fetch(url, {
     method: "POST",
@@ -235,3 +457,4 @@ for (const input of $$("#round-form input")) {
 
 renderAll(window.REHEARSAL.initialState);
 renderAttempts(window.REHEARSAL.initialResult);
+renderResume(window.REHEARSAL.initialResume);

@@ -27,6 +27,75 @@
     <p class="hint">客户端使用本地 CA 校验证书与主机名；勾选“坏证书”端点会改用不受信任的自签名证书。</p>
   </section>
 
+  <section class="panel" id="resume-panel">
+    <h2>TLS 1.2 会话恢复演练</h2>
+    <p class="hint">
+      固定 TLS 1.2、站名校验固定为 <code>localhost</code>。先选一路完成完整握手并保存会话票据，
+      再用同一张票据在任一路新建连接：受信任证书下应显示“实际恢复”，跨路（IPv4 建票据、IPv6 恢复）同样可恢复。
+      把某路切到不受信任证书后，用旧票据试连该路必须回退为完整握手并重新校验证书，页面显示“证书校验失败”，
+      另一路仍可连接；切回受信任证书后旧票据可再次恢复。
+    </p>
+
+    <div class="resume-grid">
+      <div class="resume-block">
+        <h3>① 建立票据（完整握手）</h3>
+        <div class="actions">
+          <button type="button" class="primary resume-establish" data-family="ipv4">在 IPv4 建立票据</button>
+          <button type="button" class="resume-establish" data-family="ipv6">在 IPv6 建立票据</button>
+        </div>
+        <dl id="resume-ticket" class="facts resume-facts"></dl>
+      </div>
+
+      <div class="resume-block">
+        <h3>② 用票据新建连接</h3>
+        <div class="actions">
+          <button type="button" class="primary resume-resume" data-family="ipv4">票据试连 IPv4</button>
+          <button type="button" class="resume-resume" data-family="ipv6">票据试连 IPv6</button>
+        </div>
+        <p class="hint">同路恢复或跨路恢复均可；IPv4 建票、IPv6 恢复是本次开通重点验证项。</p>
+      </div>
+
+      <div class="resume-block">
+        <h3>③ 切换证书</h3>
+        <table class="cert-switch-table">
+          <thead><tr><th>端点</th><th>当前证书</th><th>操作</th></tr></thead>
+          <tbody>
+            <tr data-family="ipv6">
+              <td>IPv6</td>
+              <td class="cert-mode">—</td>
+              <td><button type="button" class="resume-cert">切到不受信任</button></td>
+            </tr>
+            <tr data-family="ipv4">
+              <td>IPv4</td>
+              <td class="cert-mode">—</td>
+              <td><button type="button" class="resume-cert">切到不受信任</button></td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="hint">切换后用切换前的票据试连该路：票据失效 → 完整握手 → 重新校验证书 → 校验失败。</p>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button type="button" id="resume-reset">清空票据与演练记录</button>
+      <span id="resume-status" class="status" role="status"></span>
+    </div>
+
+    <h3>演练结果</h3>
+    <div id="resume-verdict" class="verdict hidden"></div>
+    <table class="resume-table">
+      <thead>
+        <tr>
+          <th>#</th><th>类型</th><th>路径</th><th>目标</th><th>携带票据</th>
+          <th>实际结果</th><th>客户端 reused</th><th>服务端 reused</th><th>TLS</th><th>握手耗时</th><th>说明</th>
+        </tr>
+      </thead>
+      <tbody id="resume-attempts"></tbody>
+    </table>
+    <h3>恢复演练时间线</h3>
+    <ol id="resume-timeline" class="timeline"></ol>
+  </section>
+
   <section class="panel">
     <h2>本轮参数</h2>
     <form id="round-form">
@@ -132,7 +201,8 @@
 <script>
 window.REHEARSAL = {
   initialState: {{ {'ipv6': ipv6, 'ipv4': ipv4} | tojson }},
-  initialResult: {{ result | tojson }}
+  initialResult: {{ result | tojson }},
+  initialResume: {{ resume | tojson }}
 };
 </script>
 <script src="{{ url_for('static', filename='app.js') }}"></script>

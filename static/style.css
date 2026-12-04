@@ -111,3 +111,24 @@ button:disabled { opacity: 0.55; cursor: progress; }
 .bad { color: var(--bad); }
 .ok { color: var(--ok); }
 .warn { color: var(--warn); }
+
+.resume-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 0.9rem;
+  margin: 0.8rem 0;
+}
+.resume-block {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 0.8rem 0.9rem;
+}
+.resume-block h3 { margin-top: 0; }
+.resume-facts { font-size: 0.88rem; }
+.resume-table { font-size: 0.85rem; margin: 0.6rem 0; }
+.resume-table td, .resume-table th { padding: 0.35rem 0.45rem; }
+tr.resume-row.ok td { color: var(--ok); }
+tr.resume-row.warn td { color: var(--warn); }
+tr.resume-row.bad td { color: var(--bad); }
+.cert-switch-table { font-size: 0.88rem; }
+.cert-switch-table button { padding: 0.35rem 0.7rem; font-size: 0.85rem; }

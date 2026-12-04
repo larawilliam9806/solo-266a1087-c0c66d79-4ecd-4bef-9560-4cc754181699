@@ -62,6 +62,8 @@ class ConnectionRecord:
     handshake_delay: float = 0.0
     tls_ms: float | None = None
     handshake_ok: bool = False
+    session_reused: bool | None = None
+    tls_version: str = ""
     requests: int = 0
     note: str = ""
 
@@ -73,6 +75,8 @@ class ConnectionRecord:
             "handshake_delay": round(self.handshake_delay, 3),
             "tls_ms": self.tls_ms,
             "handshake_ok": self.handshake_ok,
+            "session_reused": self.session_reused,
+            "tls_version": self.tls_version,
             "requests": self.requests,
             "note": self.note,
         }
@@ -158,6 +162,19 @@ class TLSEndpoint:
         with self._lock:
             self.profile = profile
             self._apply_listener_locked()
+            self._listener_cv.notify_all()
+
+    def set_bad_certificate(self, enabled: bool) -> None:
+        """Toggle only the untrusted-certificate mode, keeping the rest of the profile."""
+        with self._lock:
+            if self.profile.bad_certificate == bool(enabled):
+                return
+            self.profile = EndpointProfile(
+                handshake_delay=self.profile.handshake_delay,
+                fail_handshake=self.profile.fail_handshake,
+                bad_certificate=bool(enabled),
+                refuse_connections=self.profile.refuse_connections,
+            )
             self._listener_cv.notify_all()
 
     @property
@@ -364,6 +381,8 @@ class TLSEndpoint:
             with self._lock:
                 record.stage = STAGE_READY
                 record.handshake_ok = True
+                record.session_reused = bool(tls.session_reused)
+                record.tls_version = tls.version() or ""
                 record.tls_ms = round((time.monotonic() - started) * 1000, 1)
                 self.state.handshakes_ok += 1
             self._serve_request(tls, record)
